@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type Stripe from 'stripe';
-import { checkoutCustomerDetails } from './stripe-order-details';
+import { checkoutCustomerDetails, checkoutPaymentStatus, verifyCheckoutSession } from './stripe-order-details';
 
 test('uses Stripe shipping details and preserves existing values when fields are absent', () => {
   const existing = {
@@ -36,4 +36,73 @@ test('uses Stripe shipping details and preserves existing values when fields are
     shippingCountry: 'RO',
     stripePaymentIntent: 'pi_123',
   });
+});
+
+const order = {
+  id: 'order_1',
+  stripeSessionId: 'cs_1',
+  stripePaymentIntent: null,
+  totalCents: 4000,
+  currency: 'USD',
+};
+const session = {
+  id: 'cs_1',
+  mode: 'payment',
+  client_reference_id: order.id,
+  metadata: { orderId: order.id },
+  amount_total: order.totalCents,
+  currency: 'usd',
+} as unknown as Stripe.Checkout.Session;
+
+test('requires a captured payment and identifies full refunds', () => {
+  const paidSession = {
+    ...session,
+    status: 'complete',
+    payment_status: 'paid',
+    payment_intent: {
+      id: 'pi_1',
+      status: 'succeeded',
+      amount_received: 4000,
+      currency: 'usd',
+      latest_charge: { captured: true, refunded: false },
+    },
+  } as unknown as Stripe.Checkout.Session;
+  verifyCheckoutSession(order, paidSession);
+  assert.equal(checkoutPaymentStatus(paidSession), 'PAID');
+
+  const intent = paidSession.payment_intent as Stripe.PaymentIntent;
+  assert.equal(checkoutPaymentStatus({
+    ...paidSession,
+    payment_intent: { ...intent, latest_charge: { ...(intent.latest_charge as Stripe.Charge), refunded: true } },
+  }), 'REFUNDED');
+  assert.throws(() => checkoutPaymentStatus({
+    ...paidSession,
+    payment_intent: { ...intent, amount_received: 100 },
+  }), /matching captured payment/);
+});
+
+test('keeps open and processing checkouts pending and identifies final unpaid attempts', () => {
+  const unpaidSession = { ...session, payment_status: 'unpaid', payment_intent: null } as const;
+  assert.equal(checkoutPaymentStatus({ ...unpaidSession, status: 'open' }), 'PENDING');
+  assert.equal(checkoutPaymentStatus({ ...unpaidSession, status: 'complete' }), 'PENDING');
+  assert.equal(checkoutPaymentStatus({ ...unpaidSession, status: 'complete' }, true), 'PAYMENT_FAILED');
+
+  const expired = { ...unpaidSession, status: 'expired', amount_total: 3500 } as const;
+  verifyCheckoutSession(order, expired);
+  assert.equal(checkoutPaymentStatus(expired), 'ABANDONED');
+});
+
+test('rejects a paid session with mismatched order references, amount, currency, or intent', () => {
+  const paidSession = { ...session, payment_status: 'paid', payment_intent: 'pi_1' } as const;
+  const invalidSessions = [
+    { ...paidSession, id: 'cs_2' },
+    { ...paidSession, client_reference_id: 'order_2' },
+    { ...paidSession, metadata: { orderId: 'order_2' } },
+    { ...paidSession, amount_total: 500 },
+    { ...paidSession, currency: 'eur' },
+  ];
+  for (const invalid of invalidSessions) {
+    assert.throws(() => verifyCheckoutSession(order, invalid), /does not match order/);
+  }
+  assert.throws(() => verifyCheckoutSession({ ...order, stripePaymentIntent: 'pi_2' }, paidSession), /does not match order/);
 });

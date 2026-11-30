@@ -3,11 +3,6 @@
 import { useActionState } from "react";
 import { updateStripeSettings } from "@/lib/actions/settings";
 
-function mask(value: string): string {
-  if (!value) return "";
-  return `${value.slice(0, 7)}${"•".repeat(Math.max(0, value.length - 11))}${value.slice(-4)}`;
-}
-
 export function StripeSettingsForm({ settings }: { settings: Record<string, string> }) {
   const [state, formAction, pending] = useActionState(updateStripeSettings, null);
 
@@ -31,7 +26,7 @@ export function StripeSettingsForm({ settings }: { settings: Record<string, stri
           Secret key (sk_...)
           {hasSecret && (
             <span className="ml-2 text-xs text-gold-bright">
-              configured: {mask(settings.stripe_secret_key)}
+              configured: {settings.stripe_secret_key}
             </span>
           )}
         </label>
@@ -47,7 +42,7 @@ export function StripeSettingsForm({ settings }: { settings: Record<string, stri
           Webhook signing secret (whsec_...)
           {hasWebhook && (
             <span className="ml-2 text-xs text-gold-bright">
-              configured: {mask(settings.stripe_webhook_secret)}
+              configured: {settings.stripe_webhook_secret}
             </span>
           )}
         </label>

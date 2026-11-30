@@ -80,6 +80,8 @@ enum OrderStatus {
   FULFILLED
   CANCELLED
   REFUNDED
+  ABANDONED
+  PAYMENT_FAILED
 }
 
 model Order {
@@ -100,6 +102,9 @@ model Order {
   currency            String      @default("usd")
   stripeSessionId     String?     @unique
   stripePaymentIntent String?
+  paymentNotificationsQueuedAt DateTime?
+  customerConfirmationSentAt DateTime?
+  adminNotificationSentAt DateTime?
   items               OrderItem[]
   createdAt           DateTime    @default(now())
   updatedAt           DateTime    @updatedAt

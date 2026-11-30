@@ -28,17 +28,17 @@ function itemsToHtml(items: OrderItem[], currency: string): string {
     .join("");
 }
 
-/**
- * Sends the order confirmation to the customer. Failures are logged but
- * never thrown — a broken email setting should never block checkout or
- * webhook processing, which is why callers just fire-and-forget this.
- */
-export async function sendOrderConfirmationEmail(order: OrderWithItems): Promise<void> {
-  try {
-    const resend = await getResendClient();
-    if (!resend || !order.email) return;
+function hasConfirmedPayment(order: OrderWithItems) {
+  return Boolean(order.stripePaymentIntent) && (order.status === "PAID" || order.status === "FULFILLED");
+}
 
-    await resend.client.emails.send({
+export async function sendOrderConfirmationEmail(order: OrderWithItems): Promise<boolean> {
+  if (!hasConfirmedPayment(order) || !order.email) return false;
+  const resend = await getResendClient();
+  if (!resend) return false;
+
+  const { error } = await resend.client.emails.send(
+    {
       from: resend.from,
       to: order.email,
       subject: `Order confirmed — ${order.orderNumber}`,
@@ -63,20 +63,21 @@ export async function sendOrderConfirmationEmail(order: OrderWithItems): Promise
           </p>
         </div>
       `,
-    });
-  } catch (err) {
-    console.error("Failed to send order confirmation email:", err);
-  }
+    },
+    { idempotencyKey: `customer-order-${order.id}` },
+  );
+
+  if (error) throw new Error(`Resend failed to send the customer order email: ${error.message}`);
+  return true;
 }
 
 /**
  * Notifies the shop owner that a new paid order came in.
  */
-export async function sendAdminOrderNotification(order: OrderWithItems): Promise<void> {
+export async function sendAdminOrderNotification(order: OrderWithItems): Promise<boolean> {
+  if (!hasConfirmedPayment(order)) return false;
   const resend = await getResendClient();
-  if (!resend) {
-    throw new Error("Resend is not configured or order emails are disabled.");
-  }
+  if (!resend) return false;
 
   const { error } = await resend.client.emails.send(
     {
@@ -107,4 +108,5 @@ export async function sendAdminOrderNotification(order: OrderWithItems): Promise
   if (error) {
     throw new Error(`Resend failed to send the admin order email: ${error.message}`);
   }
+  return true;
 }

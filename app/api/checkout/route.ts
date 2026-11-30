@@ -75,41 +75,15 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const order = await prisma.order.create({
-      data: {
-        orderNumber: generateOrderNumber(),
-        status: "PENDING",
-        email: "",
-        customerName: "",
-        shippingAddress1: "",
-        shippingCity: "",
-        shippingPostalCode: "",
-        shippingCountry,
-        subtotalCents,
-        shippingCents,
-        totalCents: subtotalCents + shippingCents,
-        currency,
-        items: {
-          create: items.map((item) => {
-            const product = products.find((p) => p.id === item.productId)!;
-            return {
-              productId: product.id,
-              nameSnapshot: product.name,
-              priceCents: product.priceCents,
-              quantity: item.quantity,
-            };
-          }),
-        },
-      },
-    });
-
+    const orderId = crypto.randomUUID();
+    const orderNumber = generateOrderNumber();
     const stripe = await getStripeClient();
     const siteUrl = process.env.SITE_URL || req.nextUrl.origin;
 
     const session = await stripe.checkout.sessions.create({
       mode: "payment",
-      client_reference_id: order.id,
-      metadata: { orderId: order.id },
+      client_reference_id: orderId,
+      metadata: { orderId },
       line_items: items.map((item) => {
         const product = products.find((p) => p.id === item.productId)!;
         return {
@@ -148,20 +122,57 @@ export async function POST(req: NextRequest) {
               },
             },
           ],
-      customer_email: undefined,
-      success_url: `${siteUrl}/checkout/success?order=${order.orderNumber}&session_id={CHECKOUT_SESSION_ID}`,
+      success_url: `${siteUrl}/checkout/success?order=${orderNumber}&session_id={CHECKOUT_SESSION_ID}`,
       cancel_url: `${siteUrl}/checkout/cancel`,
+    }, {
+      idempotencyKey: `checkout-${orderId}`,
     });
 
-    await prisma.order.update({
-      where: { id: order.id },
-      data: { stripeSessionId: session.id },
-    });
+    try {
+      if (!session.url) throw new Error("Stripe did not return a checkout URL.");
+
+      await prisma.order.create({
+        data: {
+          id: orderId,
+          orderNumber,
+          stripeSessionId: session.id,
+          email: "",
+          customerName: "",
+          shippingAddress1: "",
+          shippingCity: "",
+          shippingPostalCode: "",
+          shippingCountry,
+          subtotalCents,
+          shippingCents,
+          totalCents: subtotalCents + shippingCents,
+          currency,
+          items: {
+            create: items.map((item) => {
+              const product = products.find((p) => p.id === item.productId)!;
+              return {
+                productId: product.id,
+                nameSnapshot: product.name,
+                priceCents: product.priceCents,
+                quantity: item.quantity,
+              };
+            }),
+          },
+        },
+      });
+    } catch (error) {
+      // The customer has not received the URL yet. Close the unused session.
+      await stripe.checkout.sessions.expire(session.id).catch((expirationError) => {
+        console.error("Could not expire unused Stripe Checkout Session:", expirationError);
+      });
+      throw error;
+    }
 
     return NextResponse.json({ url: session.url });
   } catch (error) {
     console.error("Checkout error:", error);
-    const message = error instanceof Error ? error.message : "Something went wrong.";
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json(
+      { error: "We couldn't start checkout. Please try again." },
+      { status: 500 },
+    );
   }
 }

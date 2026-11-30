@@ -1,6 +1,14 @@
 import type Stripe from 'stripe';
-import { prisma } from '@/lib/db';
-import { getStripeClient } from '@/lib/stripe';
+
+type LinkedOrder = {
+  id: string;
+  stripeSessionId: string | null;
+  stripePaymentIntent: string | null;
+  totalCents: number;
+  currency: string;
+};
+
+export type StripeCheckoutPaymentStatus = 'PENDING' | 'PAID' | 'ABANDONED' | 'PAYMENT_FAILED' | 'REFUNDED';
 
 type ExistingDetails = {
   email: string;
@@ -27,19 +35,51 @@ export function checkoutCustomerDetails(session: Stripe.Checkout.Session, existi
     shippingState: address?.state || existing.shippingState,
     shippingPostalCode: address?.postal_code || existing.shippingPostalCode,
     shippingCountry: address?.country || existing.shippingCountry,
-    stripePaymentIntent:
-      typeof session.payment_intent === 'string' ? session.payment_intent : undefined,
+    stripePaymentIntent: checkoutPaymentIntentId(session),
   };
 }
 
-export async function syncOrderCustomerDetails(order: ExistingDetails & { id: string; stripeSessionId: string | null }) {
-  if (!order.stripeSessionId) return false;
-  const stripe = await getStripeClient();
-  const session = await stripe.checkout.sessions.retrieve(order.stripeSessionId);
-  if (session.payment_status !== 'paid') return false;
-  await prisma.order.update({
-    where: { id: order.id },
-    data: checkoutCustomerDetails(session, order),
-  });
-  return true;
+export function checkoutPaymentIntentId(session: Stripe.Checkout.Session) {
+  return typeof session.payment_intent === 'string' ? session.payment_intent : session.payment_intent?.id;
+}
+
+export function verifyCheckoutSession(order: LinkedOrder, session: Stripe.Checkout.Session) {
+  if (
+    session.mode !== 'payment' ||
+    session.client_reference_id !== order.id ||
+    session.metadata?.orderId !== order.id ||
+    (order.stripeSessionId && order.stripeSessionId !== session.id) ||
+    (order.stripePaymentIntent && order.stripePaymentIntent !== checkoutPaymentIntentId(session)) ||
+    // An unpaid session can expire before Stripe adds the shipping rate to its total.
+    (session.payment_status === 'paid' &&
+      (session.amount_total !== order.totalCents || session.currency !== order.currency.toLowerCase()))
+  ) {
+    throw new Error(`Stripe Checkout Session does not match order ${order.id}.`);
+  }
+}
+
+export function checkoutPaymentStatus(session: Stripe.Checkout.Session, asyncFailed = false): StripeCheckoutPaymentStatus {
+  const intent = typeof session.payment_intent === 'object' ? session.payment_intent : null;
+  if (session.payment_status === 'paid') {
+    const charge = intent?.latest_charge;
+    if (
+      !intent || intent.status !== 'succeeded' ||
+      intent.amount_received !== session.amount_total ||
+      intent.currency !== session.currency ||
+      !charge || typeof charge === 'string' || !charge.captured
+    ) {
+      throw new Error('Stripe has not returned a matching captured payment.');
+    }
+    return charge.refunded ? 'REFUNDED' : 'PAID';
+  }
+
+  if (session.status === 'expired') return 'ABANDONED';
+  if (
+    session.status === 'complete' &&
+    session.payment_status === 'unpaid' &&
+    (asyncFailed || intent?.status === 'canceled' || (intent?.status === 'requires_payment_method' && intent.last_payment_error))
+  ) {
+    return 'PAYMENT_FAILED';
+  }
+  return 'PENDING';
 }

@@ -103,8 +103,20 @@ de la minute la câteva ore), abia apoi treci la pasul 7.
 
 `Dashboard Stripe → Developers → Webhooks` — șterge (sau dezactivează)
 endpoint-ul vechi care pointa spre domeniul pe Vercel, adaugă unul nou cu
-aceeași adresă (`https://draculassoil.com/api/webhooks/stripe`) — semnătura
+aceeași adresă (`https://draculasoil.com/api/webhooks/stripe`) — semnătura
 webhook (`whsec_...`) se regenerează, pune-o în `/admin/settings/stripe`.
+
+### Administrarea comenzilor
+
+Pentru o bază Neon existentă, aplică SQL-ul din
+[`prisma/patches/order-payment-lifecycle.sql`](prisma/patches/order-payment-lifecycle.sql)
+pe ramura de producție înainte de deploy. Migrarea adaugă stări de plată și
+câmpuri pentru confirmările trimise. Comenzile existente sunt păstrate.
+
+În **Stripe settings** din administrare, apasă **Enable order events** pentru
+endpointul activ. Interfața afișează și lista de evenimente pentru configurare
+din Stripe Dashboard. În **Orders → Unpaid**, **Check pending payments** verifică
+sesiunile vechi în Stripe.
 
 ## 7. Ștergerea de pe Vercel
 

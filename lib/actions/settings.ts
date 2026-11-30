@@ -1,10 +1,14 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { redirect } from "next/navigation";
+import type Stripe from "stripe";
 import bcrypt from "bcryptjs";
 import { auth } from "@/auth";
 import { prisma } from "@/lib/db";
-import { setSettings } from "@/lib/settings";
+import { getSetting, setSettings } from "@/lib/settings";
+import { getStripeClient } from "@/lib/stripe";
+import { ORDER_WEBHOOK_EVENTS } from "@/lib/stripe-order-events";
 
 export type ActionState = { error?: string; success?: string } | null;
 
@@ -72,6 +76,44 @@ export async function updateStripeSettings(_prev: ActionState, formData: FormDat
   } catch (err) {
     return { error: err instanceof Error ? err.message : "Something went wrong." };
   }
+}
+
+async function enableStripeOrderEvents() {
+  const siteUrl = process.env.SITE_URL;
+  if (!siteUrl || !(await getSetting("stripe_webhook_secret"))) return "missing";
+  const url = new URL("/api/webhooks/stripe", siteUrl).href;
+  const stripe = await getStripeClient();
+
+  const endpoints: Stripe.WebhookEndpoint[] = [];
+  for await (const endpoint of stripe.webhookEndpoints.list({ limit: 100 })) {
+    if (endpoint.url === url) endpoints.push(endpoint);
+  }
+  const [endpoint] = endpoints;
+  if (!endpoint || endpoints.length !== 1 || endpoint.status !== "enabled") return "missing";
+
+  if (!endpoint.enabled_events.includes("*")) {
+    const missing = ORDER_WEBHOOK_EVENTS.filter((event) => !endpoint.enabled_events.includes(event));
+    if (missing.length) {
+      const enabledEvents = endpoint.enabled_events as Stripe.WebhookEndpointUpdateParams.EnabledEvent[];
+      await stripe.webhookEndpoints.update(endpoint.id, {
+        enabled_events: [...enabledEvents, ...missing],
+      });
+    }
+  }
+  return "enabled";
+}
+
+export async function configureStripeOrderEvents() {
+  await requireAdminSession();
+
+  let result: string;
+  try {
+    result = await enableStripeOrderEvents();
+  } catch (error) {
+    console.error("Could not configure Stripe order events:", error instanceof Error ? error.name : error);
+    result = "failed";
+  }
+  redirect(`/admin/settings/stripe?webhook=${result}`);
 }
 
 export async function updateEmailSettings(_prev: ActionState, formData: FormData): Promise<ActionState> {
